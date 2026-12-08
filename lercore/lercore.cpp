@@ -278,8 +278,15 @@ static void develop(const P& p, const real* d, double* xl, double* xr, uint8_t* 
     }
 }
 
+static void report_stage(const py::object* progress, const char* stage) {
+    if (!progress) return;
+    py::gil_scoped_acquire gil;
+    (*progress)(stage);
+}
+
 static void realization(const P& p, const real* pG, const Kernel& K, const Kernel& K0, uint64_t seed, uint64_t idx,
-                        bool par, double* xl, double* xr, uint8_t* lost, float* d_out, double* acid_out) {
+                        bool par, double* xl, double* xr, uint8_t* lost, float* d_out, double* acid_out,
+                        const py::object* progress) {
     const size_t n = (size_t)p.ld * p.ny;
     real *cH = work.a.get(n), *nxt = work.b.get(n), *cQ = work.cQ.get(n), *act = work.act.get(n);
     const double iV = 1.0 / p.V;
@@ -295,6 +302,7 @@ static void realization(const P& p, const real* pG, const Kernel& K, const Kerne
         }
     }
 
+    report_stage(progress, "peb");
     if (K0.rx > 0 || K0.ry > 0) {
         peb_step(p, cH, nxt, cQ, act, K0, 0, par);
         std::swap(cH, nxt);
@@ -330,6 +338,7 @@ static void realization(const P& p, const real* pG, const Kernel& K, const Kerne
         for (int x = 0; x < p.nx; ++x) a[x] = real(-std::expm1(-p.kd * a[x]));
         if (d_out) std::memcpy(d_out + (size_t)y * p.nx, a, p.nx * sizeof(real));
     }
+    report_stage(progress, "develop");
     develop(p, act, xl, xr, lost, par);
 }
 
@@ -346,7 +355,8 @@ int threads() {
 #endif
 }
 
-py::tuple run(arr pG_, arr kx, arr ky, arr kx0, arr ky0, int ny, int n_real, uint64_t seed, py::dict q, bool keep_map) {
+py::tuple run(arr pG_, arr kx, arr ky, arr kx0, arr ky0, int ny, int n_real, uint64_t seed, py::dict q, bool keep_map,
+              py::object progress) {
     auto num = [&](const char* k) { return q[k].cast<double>(); };
     P p{};
     p.nx = (int)pG_.shape(pG_.ndim() - 1);
@@ -378,19 +388,21 @@ py::tuple run(arr pG_, arr kx, arr ky, arr kx0, arr ky0, int ny, int n_real, uin
     float* d = keep_map ? D.mutable_data() : nullptr;
     uint8_t* lost = LOST.mutable_data();
 
-    auto go = [&](int t, bool par, float* dm, double* am) {
+    const py::object* notify = progress.is_none() ? nullptr : &progress;
+    auto go = [&](int t, bool par, float* dm, double* am, const py::object* callback) {
         const int j = t / n_real, i = t % n_real;
         realization(p, pG.data() + (size_t)j * p.nx, K, K0, seed, (uint64_t)i, par,
-                    xl + (size_t)t * ny, xr + (size_t)t * ny, lost + (size_t)t * ny, dm, am);
+                    xl + (size_t)t * ny, xr + (size_t)t * ny, lost + (size_t)t * ny, dm, am, callback);
     };
     {
         py::gil_scoped_release nogil;
 #ifdef _OPENMP
         if (g_threads.load() > 0) omp_set_num_threads(g_threads.load());
 #endif
-        go(0, true, d, acid);
+        go(0, true, d, acid, notify);
+        report_stage(notify, "first_edges");
 #pragma omp parallel for schedule(dynamic)
-        for (int t = 1; t < tasks; ++t) go(t, false, nullptr, nullptr);
+        for (int t = 1; t < tasks; ++t) go(t, false, nullptr, nullptr, nullptr);
     }
     return py::make_tuple(XL, XR, LOST, D, A);
 }
@@ -402,8 +414,10 @@ void release() {
 }
 
 PYBIND11_MODULE(_lercore, m) {
+    m.attr("supports_progress") = true;
     m.def("run", &run, py::arg("pG"), py::arg("kx"), py::arg("ky"), py::arg("kx0"), py::arg("ky0"), py::arg("ny"),
-          py::arg("n_real"), py::arg("seed"), py::arg("q"), py::arg("keep_map") = true);
+          py::arg("n_real"), py::arg("seed"), py::arg("q"), py::arg("keep_map") = true,
+          py::arg("progress") = py::none());
     m.def("release", &release);
     m.def("threads", &threads);
     m.def("set_threads", &set_threads, py::arg("n"));

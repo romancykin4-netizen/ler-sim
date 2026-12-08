@@ -20,7 +20,6 @@ def win(app, tmp_path, monkeypatch):
     monkeypatch.setattr(g, "BASE", tmp_path)
     monkeypatch.setattr(g, "LOGS", tmp_path / "logs")
     w = g.Main()
-    w.a_auto.setChecked(False)
     wait(app, w, 1)
     yield w
     w.close()
@@ -59,20 +58,27 @@ def test_startup_calculation_fills_table(rec, win):
                                 ("dcd", "Отклонение от заданной ширины", m["CD"] - win.cur["p"].CD, 0.05)):
         v = cell(win, key)
         assert rec(f"{name} в таблице", v, f"{ref:.3f} ± {tol:g}", "нм", abs(v - ref) <= tol)
-    assert rec("Строка итогов заполнена", "CD =" in win.summary.text(), "да", "", "CD =" in win.summary.text())
+    cd_text = win.metric_values["cd"].text()
+    expected = f"{win.cur['m']['CD']:.1f} нм".replace(".", ",")
+    assert rec("CD в строке итогов", cd_text, expected, "", cd_text == expected)
 
 
 def test_log_file_records_every_stage(rec, win, tmp_path):
     """Файл журнала содержит все этапы расчёта, аппроксимацию спектра и итог.
 
     Метод: чтение файла журнала после первого расчёта.
-    Критерий: присутствуют записи «Расчёт № 1», пять этапов, аппроксимация спектра и итог.
+    Критерий: видны входные параметры, этапы по порядку, аппроксимация спектра и итог.
     Зачем: журнал — документ о том, как получен результат.
     """
     text = next((tmp_path / "logs").glob("журнал_*.txt")).read_text(encoding="utf-8")
     for s in ("Расчёт № 1", "Изображение", "Экспонирование", "Термообработка и проявление",
               "Обработка краёв", "Аппроксимация спектра", "Итог: ширина"):
         assert rec(f"В журнале есть «{s}»", s in text, "да", "", s in text)
+    positions = [text.index("входные параметры")]
+    positions.extend(text.index(f" {percent}%  ") for percent in range(10, 101, 10))
+    assert positions == sorted(positions)
+    assert "входные параметры" in win.logview.toPlainText()
+    assert win.run_progress.value() == 100
 
 
 def test_history_csv_is_readable_and_matches(rec, win, tmp_path):
@@ -145,18 +151,37 @@ def test_old_history_kept_when_file_is_locked(rec, app, win, tmp_path, monkeypat
     assert rec("Сообщение об ошибке в журнале", err, "нет", "", not err)
 
 
-def test_slider_change_recalculates_and_trend_is_right(rec, app, win):
-    """Изменение дозы ползунком запускает пересчёт с правильным трендом.
+def test_parameter_edits_are_applied_together_on_calculation(rec, app, win):
+    """Несколько правок попадают в один расчёт по кнопке «Рассчитать».
 
-    Метод: доза 32 → 38 мДж/см² через элемент управления.
-    Критерий: в новом результате доза 38; ширина в таблице уменьшилась.
+    Метод: изменить дозу с 32 до 38 мДж/см² и число реализаций с 1 до 2.
+    Критерий: до нажатия кнопки сохранён старый результат, после нажатия учтены обе правки.
     Зачем: проверяет связь интерфейса с моделью.
     """
+    assert not win.a_auto.isChecked()
+    initial_count, initial_rid = win.count, win.rid
     cd0 = cell(win, "cd")
     win.rows["dose"].set(38.0)
-    recalc(app, win)
+    win.nreal.setValue(2)
+    assert not win.timer.isActive()
+    assert win.rid == initial_rid and win.count == initial_count
+    assert not win.pending_lbl.isHidden()
+    win.a_calc.trigger()
+    wait(app, win, initial_count + 1)
+    assert win.rid == initial_rid + 1
+    assert win.pending_lbl.isHidden()
+    assert win.cur["n"] == 2
     assert rec("Доза в результате", win.cur["p"].dose, "38", "мДж/см²", win.cur["p"].dose == 38.0)
     assert rec("Ширина после увеличения дозы", cell(win, "cd"), f"< {cd0:g}", "нм", cell(win, "cd") < cd0)
+
+
+def test_disabling_automatic_recalculation_cancels_pending_edit(win):
+    win.a_auto.setChecked(True)
+    win.rows["dose"].set(36.0)
+    assert win.timer.isActive()
+    win.a_auto.setChecked(False)
+    assert not win.timer.isActive()
+    assert not win.pending_lbl.isHidden()
 
 
 def test_repeat_of_known_regime_comes_from_cache(rec, app, win):
@@ -195,9 +220,10 @@ def test_save_and_load_parameters(rec, app, win, tmp_path, monkeypatch):
     win.rows["dose"].set(40.0)
     win.rows["T_peb"].set(95.0)
     monkeypatch.setattr(g.QFileDialog, "getOpenFileName", lambda *a, **k: (str(path), ""))
-    n = win.count
+    initial_rid = win.rid
     win.load_params()
-    wait(app, win, n + 1)
+    assert win.rid == initial_rid and not win.timer.isActive()
+    recalc(app, win)
     assert rec("Доза после загрузки", win.cur["p"].dose, "30,5", "мДж/см²", win.cur["p"].dose == 30.5)
     assert rec("Температура PEB после загрузки", win.cur["p"].T_peb, "110", "°C", win.cur["p"].T_peb == 110.0)
 
@@ -298,9 +324,8 @@ def test_resist_properties_come_from_file(rec, app, win):
     Критерий: вкладка «Резист» показывает новые значения; следующий расчёт выполнен с ними.
     Зачем: калиброванный резист подставляется только через файл; панель содержит только параметры процесса.
     """
-    n = win.count
     win.apply({"h_eff": 80.0, "r_c": 2.0})
-    wait(app, win, n + 1)
+    recalc(app, win)
     shown = win.res_cells["h_eff"][0].text(), win.res_cells["r_c"][0].text()
     assert rec("Показано: h_eff; r_c", "; ".join(shown), "80; 2,0", "нм", shown == ("80", "2,0"))
     used = win.cur["p"].h_eff, win.cur["p"].r_c
@@ -319,9 +344,8 @@ def test_numerical_aperture_limited_to_scalar_model_range(rec, app, win, tmp_pat
     программа не должна молча считать вне области применимости.
     """
     assert rec("Верхняя граница NA на панели", win.rows["NA"].spin.maximum(), "0,85", "", win.rows["NA"].spin.maximum() == 0.85)
-    n = win.count
     win.apply({"NA": 0.93})
-    wait(app, win, n + 1)
+    recalc(app, win)
     assert rec("NA в расчёте", win.cur["p"].NA, "0,85", "", np.isclose(win.cur["p"].NA, 0.85))
     text = next((tmp_path / "logs").glob("журнал_*.txt")).read_text(encoding="utf-8")
     ok = "вне допустимого диапазона" in text

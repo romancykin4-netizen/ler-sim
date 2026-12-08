@@ -261,11 +261,12 @@ def diffusion_kernels(p, D, dt):
     return gauss_kernels(p, np.sqrt(2 * D * dt))
 
 
-def simulate(p, n_real=1, engine="auto", n_steps=30, keep_map=True):
+def simulate(p, n_real=1, engine="auto", n_steps=30, keep_map=True, progress=None):
     """Полная стохастическая цепочка. engine: "auto" (C++ при наличии), "cpp", "numpy".
 
     Возвращает также stages — список (этап, сводка, секунды) для журнала.
     keep_map=False не хранит карту депротекции (для серийных расчётов, где нужны только метрики).
+    progress(percent, text) получает сообщения по этапам основной цепочки.
     """
     use_cpp = engine == "cpp" or (engine == "auto" and _lercore is not None)
     stages, t0 = [], time.perf_counter()
@@ -276,15 +277,22 @@ def simulate(p, n_real=1, engine="auto", n_steps=30, keep_map=True):
         stages.append((name, text, now - clock[0]))
         clock[0] = now
 
+    def report(percent, text):
+        if progress is not None:
+            progress(percent, text)
+
+    report(10, f"Запуск ядра {'C++' if use_cpp else 'NumPy'} · подготовка сетки")
     x = grid(p)
     nx, ny = x.size, int(round(p.L / p.dy))
     y = np.arange(ny) * p.dy
+    report(20, f"Оптическое изображение · сетка {nx} × {ny}")
     I = aerial_image(x, p.CD, p.pitch, p.wl, p.NA, p.sigma_s, p.focus)
     i_e = np.searchsorted(x, p.CD / 2)
     nils = p.CD * abs(np.gradient(np.log(I), p.dx)[i_e])
     lap("Изображение", f"интенсивность от {I.min():.3f} до {I.max():.3f}, контраст "
         f"{(I.max()-I.min())/(I.max()+I.min()):.3f}, нормированный наклон на заданном крае (NILS) {nils:.2f}")
 
+    report(30, "Экспонирование · расчёт образования кислоты")
     V = p.dx * p.dy * p.h_eff
     pG = -np.expm1(-p.C_g * p.dose * I)
     T, Tr = p.T_peb + 273.15, p.T_ref + 273.15
@@ -295,12 +303,29 @@ def simulate(p, n_real=1, engine="auto", n_steps=30, keep_map=True):
         f"{p.c_q*V:.1f} молекул тушителя на ячейку; доля разложенного генератора на крае {pG[i_e]:.3f}, "
         f"в центре пробела {pG.max():.3f}")
 
+    numeric_stages = {
+        "peb": (40, f"Термообработка (PEB) · {p.T_peb:g} °C, {n_steps} шагов"),
+        "develop": (50, f"Проявление · расчёт фронта при t = {p.t_dev:g} с"),
+        "first_edges": (60, f"Первый контур получен · продолжается расчёт {n_real - 1} повторов"
+                        if n_real > 1 else "Контуры краёв линии получены"),
+    }
+
+    def numeric_stage(stage):
+        report(*numeric_stages[stage])
+
     if use_cpp:
         kx, ky = diffusion_kernels(p, D, dt)
         kx0, ky0 = gauss_kernels(p, p.r_c)
         q = dict(n_steps=n_steps, dx=p.dx, dy=p.dy, V=V, c_pag=p.c_pag, c_q=p.c_q, dt=dt, kd=kd, t_dev=p.t_dev,
                  R_min=p.R_min, R_max=p.R_max, a_dev=p.a_dev, n_dev=p.n_dev, pitch=p.pitch)
-        xL, xR, lost, d0, acid0 = _lercore.run(pG, kx, ky, kx0, ky0, ny, n_real, p.seed, q, keep_map)
+        args = (pG, kx, ky, kx0, ky0, ny, n_real, p.seed, q, keep_map)
+        if progress is not None and getattr(_lercore, "supports_progress", False):
+            xL, xR, lost, d0, acid0 = _lercore.run(*args, progress=numeric_stage)
+        else:
+            report(40, "Ядро C++ выполняет термообработку и проявление")
+            xL, xR, lost, d0, acid0 = _lercore.run(*args)
+            report(50, "Проявление завершено")
+            report(60, "Контуры краёв линии получены")
         lost = lost.astype(bool)
         how = f"C++, потоков: {_lercore.threads()}, ядро диффузии {kx.size}×{ky.size} узлов"
     else:
@@ -308,11 +333,16 @@ def simulate(p, n_real=1, engine="auto", n_steps=30, keep_map=True):
         xL, xR, lost = [], [], []
         for i in range(n_real):
             cH, cQ = expose(I, p, rng, ny)
+            if i == 0:
+                numeric_stage("peb")
             d = peb(cH, cQ, p, n_steps)[0]
+            if i == 0:
+                numeric_stage("develop")
             l, r, b = develop(d, x, p)
             xL.append(l); xR.append(r); lost.append(b)
             if i == 0:
                 d0, acid0 = d, cH.mean(0)
+                numeric_stage("first_edges")
         xL, xR, lost = np.array(xL), np.array(xR), np.array(lost)
         how = "NumPy"
     L_diff = np.sqrt(2 * D * p.t_peb)
@@ -320,8 +350,10 @@ def simulate(p, n_real=1, engine="auto", n_steps=30, keep_map=True):
         f"при {p.T_ref:g} °C и {p.t_ref:g} с, при {p.T_peb:g} °C и {p.t_peb:g} с — {L_diff:.1f} нм (D = {D:.2f} нм²/с), константа депротекции {kd:.2f} нм³/с; "
         f"{n_steps} шагов по {dt:.2f} с")
 
+    report(70, "Обработка краёв · вычисление CD, LER и LWR")
     m = edge_metrics(xL, xR)
     uL, uR = detrend(xL)[0], detrend(xR)[0]
+    report(80, "Спектральный анализ шероховатости")
     sp = pair_spectra(uL, uR, p.dy)
     S_edge = 0.5 * (sp["LL"] + sp["RR"]).mean(0)
     lap("Обработка краёв", f"ширина {m['CD']:.2f} нм, σ левого/правого края {m['sigma_L']:.3f}/{m['sigma_R']:.3f} нм, "

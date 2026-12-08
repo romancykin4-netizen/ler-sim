@@ -1,6 +1,7 @@
 import sys, os, json, csv, time, re
 import multiprocessing
 from pathlib import Path
+from string import Template
 from collections import OrderedDict
 from datetime import datetime
 from dataclasses import asdict, replace, fields
@@ -9,8 +10,8 @@ import matplotlib
 matplotlib.use("QtAgg")
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
-from PySide6.QtCore import Qt, QLocale, QTimer, QObject, QRunnable, QThreadPool, QThread, Signal, QSettings, QUrl
-from PySide6.QtGui import QAction, QKeySequence, QFont, QDesktopServices, QGuiApplication
+from PySide6.QtCore import Qt, QLocale, QTimer, QObject, QRunnable, QThreadPool, QThread, Signal, QSettings, QUrl, QSize
+from PySide6.QtGui import QAction, QColor, QFont, QKeySequence, QPalette, QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QLabel, QSlider, QDoubleSpinBox, QSpinBox,
                                QComboBox, QGridLayout, QHBoxLayout, QVBoxLayout, QGroupBox, QScrollArea,
                                QPushButton, QCheckBox, QFileDialog, QMessageBox, QTabWidget, QDockWidget,
@@ -97,20 +98,85 @@ RESULTS = [
     ("t", "Время расчёта", "с", lambda r: r["t_total"], 2),
 ]
 
-QSS = """
+LIGHT = dict(window="#f2f2f2", panel="#fafafa", base="#ffffff", alternate="#ededed",
+             text="#141414", muted="#525252", disabled="#6d6d6d", border="#cdcdcd",
+             hover="#e9e9e9", selected="#dadada", accent="#222222", accent_hover="#3a3a3a",
+             accent_text="#ffffff", progress="#c6c6c6", warn_bg="#ebebeb",
+             warn_border="#747474", warn_text="#222222")
+DARK = dict(window="#090909", panel="#151515", base="#101010", alternate="#1e1e1e",
+            text="#f4f4f4", muted="#bdbdbd", disabled="#949494", border="#3b3b3b",
+            hover="#272727", selected="#333333", accent="#e9e9e9", accent_hover="#cccccc",
+            accent_text="#111111", progress="#4b4b4b", warn_bg="#282828",
+            warn_border="#8f8f8f", warn_text="#f2f2f2")
+
+QSS = Template("""
 QWidget { font-size: 9pt; }
-QGroupBox { font-weight: 600; border: 1px solid #c9ced6; border-radius: 3px; margin-top: 9px; padding: 6px 6px 2px 6px; }
+QMainWindow { background: $window; }
+QMainWindow::separator { background: $border; width: 5px; height: 5px; }
+QMainWindow::separator:hover { background: $accent; }
+QMenuBar { background: $panel; color: $text; padding: 1px 5px; border-bottom: 1px solid $border; }
+QMenuBar::item { background: transparent; padding: 4px 8px; }
+QMenuBar::item:selected, QMenuBar::item:pressed { background: $hover; }
+QMenu { background: $base; color: $text; border: 1px solid $border; }
+QMenu::item:selected { background: $selected; color: $text; }
+QToolTip { background: $panel; color: $text; border: 1px solid $border; }
+QGroupBox { font-weight: 600; border: 1px solid $border; border-radius: 3px; margin-top: 9px; padding: 6px 6px 2px 6px; }
 QGroupBox::title { subcontrol-origin: margin; left: 6px; padding: 0 3px; }
-QSlider::groove:horizontal { height: 3px; background: #c9ced6; }
-QSlider::sub-page:horizontal { background: #1b3a6b; }
-QSlider::handle:horizontal { background: #fff; border: 1px solid #1b3a6b; width: 9px; margin: -5px 0; border-radius: 2px; }
-QTableWidget { gridline-color: #e1e4e8; }
-QHeaderView::section { background: #eef0f3; border: none; border-right: 1px solid #d5d9e0; border-bottom: 1px solid #d5d9e0; padding: 3px 5px; }
+QSlider::groove:horizontal { height: 3px; background: $border; }
+QSlider::sub-page:horizontal { background: $accent; }
+QSlider::handle:horizontal { background: $text; border: 1px solid $panel; width: 9px; margin: -5px 0; border-radius: 2px; }
+QTableWidget { gridline-color: $border; }
+QHeaderView::section { background: $alternate; color: $text; border: none; border-right: 1px solid $border; border-bottom: 1px solid $border; padding: 3px 5px; }
 QPlainTextEdit { font-family: Consolas, "Courier New", monospace; font-size: 8.5pt; }
-QToolBar { spacing: 2px; }
-#summary { padding: 6px 8px; font-size: 10pt; }
-#warn { background: #fff4ce; border: 1px solid #e0c35a; padding: 4px 8px; }
-"""
+QToolBar#main { background: $panel; border: none; border-bottom: 1px solid $border; spacing: 5px; padding: 4px 8px; }
+QToolBar#main::separator, QToolBar#plotNavigation::separator { background: $border; width: 1px; margin: 3px 5px; }
+QToolBar#main QToolButton, QToolBar#plotNavigation QToolButton {
+    background: transparent; color: $text; border: 1px solid transparent; border-radius: 3px; padding: 4px 8px;
+}
+QToolBar#main QToolButton:hover, QToolBar#plotNavigation QToolButton:hover { background: $hover; }
+QToolBar#main QToolButton:checked, QToolBar#plotNavigation QToolButton:checked {
+    background: $selected; border-color: $accent;
+}
+QToolBar#main QToolButton#runButton { background: $accent; color: $accent_text; font-weight: 600; padding: 4px 11px; }
+QToolBar#main QToolButton#runButton:hover { background: $accent_hover; }
+QToolBar#main QToolButton#runButton:pressed { background: $selected; color: $text; }
+#plotTools { background: $panel; border-bottom: 1px solid $border; }
+QToolBar#plotNavigation { background: $panel; border: none; spacing: 2px; padding: 0; }
+QToolBar#plotNavigation QToolButton { padding: 3px 4px; }
+QTabBar::tab { background: $window; color: $muted; padding: 6px 9px; border-bottom: 2px solid $border; }
+QTabBar::tab:hover { background: $hover; color: $text; }
+QTabBar::tab:selected { background: $panel; color: $text; border-bottom-color: $accent; font-weight: 600; }
+QDockWidget::title { background: $alternate; color: $text; padding: 4px 8px; }
+#secondaryText { color: $muted; }
+#terminalPanel, #summary { background: $window; }
+#terminalStage { color: $text; padding: 4px 2px; font-weight: 600; }
+#terminalText { background: $panel; color: $text; border: 1px solid $border; font-size: 10.5pt; }
+QProgressBar#runProgress { color: $text; background: $base; border: 1px solid $border; text-align: center; min-height: 16px; }
+QProgressBar#runProgress::chunk { background: $progress; }
+#metric { background: $base; border: 1px solid $border; border-radius: 3px; }
+#metricLabel { color: $muted; font-size: 8.5pt; }
+#metricValue { color: $text; font-size: 11pt; font-weight: 600; }
+#warn { background: $warn_bg; color: $warn_text; border: 1px solid $warn_border; padding: 4px 8px; }
+""")
+
+
+def apply_theme(dark):
+    colors = DARK if dark else LIGHT
+    roles = {
+        QPalette.Window: "window", QPalette.WindowText: "text", QPalette.Base: "base",
+        QPalette.AlternateBase: "alternate", QPalette.Text: "text", QPalette.Button: "panel",
+        QPalette.ButtonText: "text", QPalette.Highlight: "selected", QPalette.HighlightedText: "text",
+        QPalette.ToolTipBase: "base", QPalette.ToolTipText: "text", QPalette.Mid: "border",
+        QPalette.PlaceholderText: "muted", QPalette.Link: "accent", QPalette.LinkVisited: "muted",
+    }
+    palette = QPalette()
+    for role, name in roles.items():
+        palette.setColor(role, QColor(colors[name]))
+    for role in (QPalette.WindowText, QPalette.Text, QPalette.ButtonText):
+        palette.setColor(QPalette.Disabled, role, QColor(colors["disabled"]))
+    app = QApplication.instance()
+    app.setPalette(palette)
+    app.setStyleSheet(QSS.substitute(colors))
 
 
 class Row(QWidget):
@@ -180,13 +246,17 @@ class Plot(QWidget):
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(0)
-        bar = QHBoxLayout()
-        bar.addWidget(Toolbar(self.canvas, self))
-        bar.addStretch()
+        strip = QWidget(objectName="plotTools")
+        bar = QHBoxLayout(strip)
+        bar.setContentsMargins(6, 1, 8, 1)
+        bar.setSpacing(8)
+        toolbar = Toolbar(self.canvas, strip)
+        toolbar.setObjectName("plotNavigation")
+        toolbar.setIconSize(QSize(18, 18))
+        bar.addWidget(toolbar, 1)
         for w in extra:
             bar.addWidget(w)
-        bar.addSpacing(8)
-        v.addLayout(bar)
+        v.addWidget(strip)
         v.addWidget(self.canvas)
         self.canvas.mpl_connect("draw_event", lambda e: setattr(self.fig, "_relayout", False))
 
@@ -202,6 +272,7 @@ class Plot(QWidget):
 class Signals(QObject):
     done = Signal(int, object)
     failed = Signal(int, str)
+    stage = Signal(int, int, str)
 
 
 class Job(QRunnable):
@@ -211,7 +282,11 @@ class Job(QRunnable):
 
     def run(self):
         try:
-            r = simulate(self.p, self.n, self.engine)
+            def progress(percent, text):
+                self.sig.stage.emit(self.rid, percent, text)
+
+            r = simulate(self.p, self.n, self.engine, progress=progress)
+            progress(90, "Аппроксимация спектра · подготовка результата")
             r["fit"] = fit_psd(r["f"], r["S_edge"], floor=True)
             r["d"] = r["d"].astype(np.float32)
             r["mb"] = sum(v.nbytes for v in r.values() if isinstance(v, np.ndarray)) / 2**20
@@ -317,7 +392,11 @@ class Log:
 class Main(QMainWindow):
     def __init__(self):
         super().__init__()
+        self.settings = QSettings(str(BASE / "ler_sim.ini"), QSettings.IniFormat)
+        apply_theme(self.settings.value("dark_theme", False, type=bool))
         self.setWindowTitle(f"{APP} (193/248 нм)")
+        self.setCorner(Qt.BottomLeftCorner, Qt.BottomDockWidgetArea)
+        self.setCorner(Qt.BottomRightCorner, Qt.BottomDockWidgetArea)
         self.base = Process()
         self.rows, self.rid, self.cur, self.count = {}, 0, None, 0
         self.cache = OrderedDict()
@@ -327,6 +406,7 @@ class Main(QMainWindow):
         self.sig = Signals()
         self.sig.done.connect(self.on_done)
         self.sig.failed.connect(self.on_fail)
+        self.sig.stage.connect(self.on_job_stage)
         self.timer = QTimer(singleShot=True, interval=80, timeout=self.calc)
 
         self.build_params()
@@ -335,17 +415,22 @@ class Main(QMainWindow):
         self.build_log()
         self.build_actions()
         self.log = Log(self.logview)
+        self.pending_lbl = QLabel("Параметры изменены · Рассчитать (F5)")
+        self.pending_lbl.hide()
+        self.statusBar().addPermanentWidget(self.pending_lbl)
         self.progress = QProgressBar(maximumWidth=220, textVisible=False)
         self.progress.hide()
         self.statusBar().addPermanentWidget(self.progress)
         self.engine_lbl = QLabel()
         self.statusBar().addPermanentWidget(self.engine_lbl)
 
-        self.settings = QSettings(str(BASE / "ler_sim.ini"), QSettings.IniFormat)
         self.resize(1600, 1000)
         if self.settings.value("geometry2"):
             self.restoreGeometry(self.settings.value("geometry2"))
-            self.restoreState(self.settings.value("state2"))
+        dock_state = self.settings.value("state4")
+        if not dock_state or not self.restoreState(dock_state):
+            self.resizeDocks([self.d_res, self.d_log], [900, 560], Qt.Horizontal)
+            self.resizeDocks([self.d_log], [320], Qt.Vertical)
         self.log.write(f"Запуск программы, версия {VERSION}. Вычислительное ядро: "
                        + ("C++ (OpenMP)" if _lercore else "Python (модуль C++ не найден)")
                        + f"\nЖурнал: {self.log.file}\nИстория расчётов: {self.log.hist}")
@@ -361,10 +446,6 @@ class Main(QMainWindow):
         for w in (self.thr, self.thr_auto):
             w.blockSignals(False)
         self.log_machine()
-        if self.hw.slow:
-            self.a_auto.setChecked(False)
-            self.log.write("Одна реализация считается дольше 1 с: автоматический пересчёт при движении ползунков "
-                           "отключён, расчёт — по кнопке «Рассчитать» (F5). Включить: «Расчёт → Пересчитывать автоматически»")
         self.calc()
 
     def log_machine(self):
@@ -427,8 +508,8 @@ class Main(QMainWindow):
             gl.addWidget(QLabel(unit), i, 2)
             self.res_cells[key] = (val, dec)
         note = QLabel("Свойства не калиброваны по измерениям. Калиброванный набор загружается из файла "
-                      "параметров моделирования (Файл → Загрузить, Ctrl+O).", wordWrap=True)
-        note.setStyleSheet("color: #555;")
+                              "параметров моделирования (Файл → Загрузить, Ctrl+O).", wordWrap=True,
+                      objectName="secondaryText")
         gl.addWidget(note, len(RESIST), 0, 1, 3)
         v2.addWidget(g)
         v2.addStretch()
@@ -489,12 +570,11 @@ class Main(QMainWindow):
             w.setToolTip(tip)
         gl.addWidget(lab, 4, 0)
         gl.addLayout(h, 4, 1)
-        self.hw_lbl = QLabel(wordWrap=True)
-        self.hw_lbl.setStyleSheet("color: #555;")
+        self.hw_lbl = QLabel(wordWrap=True, objectName="secondaryText")
         gl.addWidget(self.hw_lbl, 5, 0, 1, 2)
         grid = QLabel(f"Сетка Δx × Δy = {self.base.dx:g} × {self.base.dy:g} нм, шагов PEB: 30. Сходимость по сетке "
-                      "и шагу проверена тестами (см. руководство, раздел «Проверка модели»).", wordWrap=True)
-        grid.setStyleSheet("color: #555;")
+                      "и шагу проверена тестами (см. руководство, раздел «Проверка модели»).", wordWrap=True,
+                      objectName="secondaryText")
         gl.addWidget(grid, 6, 0, 1, 2)
         close = QPushButton("Закрыть")
         close.clicked.connect(self.num_dlg.close)
@@ -558,9 +638,32 @@ class Main(QMainWindow):
         c = QWidget()
         cv = QVBoxLayout(c)
         cv.setContentsMargins(0, 0, 0, 0)
-        self.summary = QLabel(objectName="summary")
-        self.summary.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        cv.addWidget(self.summary)
+        cv.setSpacing(0)
+        summary = QWidget(objectName="summary")
+        metrics = QHBoxLayout(summary)
+        metrics.setContentsMargins(8, 5, 8, 5)
+        metrics.setSpacing(6)
+        self.metric_values = {}
+        for key, name, tip in (
+            ("cd", "CD", "Ширина линии после проявления"),
+            ("delta", "ΔCD", "Отклонение от заданной ширины линии"),
+            ("ler", "LER (3σ)", "Шероховатость края линии"),
+            ("lwr", "LWR (3σ)", "Шероховатость ширины линии"),
+            ("rho", "ρ", "Корреляция краёв линии"),
+            ("nils", "NILS", "Нормированный наклон изображения на краю"),
+        ):
+            metric = QWidget(objectName="metric")
+            metric.setToolTip(tip)
+            cell = QVBoxLayout(metric)
+            cell.setContentsMargins(9, 3, 9, 4)
+            cell.setSpacing(0)
+            cell.addWidget(QLabel(name, objectName="metricLabel"))
+            value = QLabel("—", objectName="metricValue")
+            value.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            cell.addWidget(value)
+            metrics.addWidget(metric, 1)
+            self.metric_values[key] = value
+        cv.addWidget(summary)
         self.warn = QLabel(objectName="warn", wordWrap=True)
         self.warn.hide()
         cv.addWidget(self.warn)
@@ -687,11 +790,13 @@ class Main(QMainWindow):
         names.update(pw0=("Доза номинального размера E₀ (Δz = 0)", "мДж/см²"), pw1=("Энергетическая широта EL (Δz = 0)", "%"),
                      pw2=("Глубина фокуса DOF (EL ≥ 5 %)", "нм"), pw3=("Время расчёта окна процесса", "с"))
         layout = [("Геометрия и шероховатость линии", ["cd", "dcd", "lerl", "lerr", "lwr", "rho", "lost", "n", "t"]),
-                  ("Изображение, спектральные параметры, окно процесса",
+                  ("Оптика, спектр и окно процесса",
                    ["nils", "ldiff", "fs", "fxi", "fa", "fn", "pw0", "pw1", "pw2", "pw3"])]
         w = QWidget()
-        h = QHBoxLayout(w)
-        h.setContentsMargins(4, 4, 4, 4)
+        v = QVBoxLayout(w)
+        v.setContentsMargins(4, 4, 4, 4)
+        h = QHBoxLayout()
+        v.addLayout(h, 1)
         self.tables, self.cells = [], {}
         for title, keys in layout:
             box = QGroupBox(title)
@@ -706,15 +811,17 @@ class Main(QMainWindow):
                 t.setItem(i, 1, QTableWidgetItem(u))
                 self.cells[k] = (t, i)
             hh = t.horizontalHeader()
-            hh.setMinimumSectionSize(70)
-            hh.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+            hh.setMinimumSectionSize(42)
+            hh.setDefaultSectionSize(84)
+            hh.setSectionResizeMode(0, QHeaderView.Stretch)
             hh.setSectionResizeMode(1, QHeaderView.ResizeToContents)
             hh.setStretchLastSection(False)
-            t.setMinimumHeight(26 + 22 * len(keys))
+            t.setMinimumHeight(132)
+            t.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
             bl.addWidget(t)
             h.addWidget(box, 1)
             self.tables.append(t)
-        side = QVBoxLayout()
+        actions = QHBoxLayout()
         for text, fn, tip in (("Запомнить режим", self.snapshot, "Добавить текущие результаты отдельным столбцом"),
                               ("Убрать последний", self.drop_snapshot, "Удалить последний запомненный столбец"),
                               ("Копировать", self.copy_table, "Скопировать обе таблицы для вставки в Excel"),
@@ -722,9 +829,9 @@ class Main(QMainWindow):
             btn = QPushButton(text)
             btn.setToolTip(tip)
             btn.clicked.connect(fn)
-            side.addWidget(btn)
-        side.addStretch()
-        h.addLayout(side)
+            actions.addWidget(btn)
+        actions.addStretch()
+        v.addLayout(actions)
         self.d_res = QDockWidget("Результаты", self, objectName="results")
         self.d_res.setWidget(w)
         self.d_res.setFeatures(QDockWidget.DockWidgetMovable | QDockWidget.DockWidgetFloatable)
@@ -732,30 +839,45 @@ class Main(QMainWindow):
         self.addDockWidget(Qt.BottomDockWidgetArea, self.d_res)
 
     def build_log(self):
-        self.logview = QPlainTextEdit(readOnly=True)
+        panel = QWidget(objectName="terminalPanel")
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(8, 3, 8, 6)
+        layout.setSpacing(3)
+
+        header = QHBoxLayout()
+        self.terminal_stage = QLabel("Готов к расчёту", wordWrap=True, objectName="terminalStage")
+        self.run_progress = QProgressBar(minimum=0, maximum=100, value=0, objectName="runProgress")
+        self.run_progress.setFixedWidth(100)
+        self.run_progress.setToolTip("Процент показывает текущий этап расчёта")
+        header.addWidget(self.terminal_stage, 1)
+        header.addWidget(self.run_progress)
+        layout.addLayout(header)
+
+        self.logview = QPlainTextEdit(readOnly=True, objectName="terminalText")
         self.logview.setMaximumBlockCount(5000)
-        self.logview.setLineWrapMode(QPlainTextEdit.NoWrap)
-        d = QDockWidget("Журнал расчётов", self, objectName="log")
-        d.setWidget(self.logview)
-        d.setFeatures(QDockWidget.DockWidgetMovable | QDockWidget.DockWidgetFloatable)
-        self.addDockWidget(Qt.BottomDockWidgetArea, d)
-        d.setTitleBarWidget(QWidget())
-        self.tabifyDockWidget(self.d_res, d)
-        self.d_res.raise_()
-        self.setTabPosition(Qt.BottomDockWidgetArea, QTabWidget.North)
-        self.resizeDocks([d], [330], Qt.Vertical)
+        self.logview.setLineWrapMode(QPlainTextEdit.WidgetWidth)
+        layout.addWidget(self.logview, 1)
+        self.d_log = QDockWidget("Терминал расчёта", self, objectName="log")
+        self.d_log.setWidget(panel)
+        self.d_log.setFeatures(
+            QDockWidget.DockWidgetMovable | QDockWidget.DockWidgetFloatable | QDockWidget.DockWidgetClosable
+        )
+        self.splitDockWidget(self.d_res, self.d_log, Qt.Horizontal)
+        self.d_log.toggleViewAction().setShortcut(QKeySequence("Ctrl+L"))
 
     def build_actions(self):
-        def act(text, fn, key=None, checkable=False, checked=False):
-            a = QAction(text, self, checkable=checkable)
-            if checkable:
-                a.setChecked(checked)
+        def act(text, fn, key=None):
+            a = QAction(text, self)
             if key:
                 a.setShortcut(QKeySequence(key))
             a.triggered.connect(fn)
             return a
         self.a_calc = act("Рассчитать", self.calc, "F5")
-        self.a_auto = act("Пересчитывать автоматически", lambda: None, checkable=True, checked=True)
+        self.a_calc.setToolTip("Рассчитать с текущими параметрами (F5)")
+        self.a_auto = QAction("Пересчитывать автоматически", self, checkable=True)
+        self.a_auto.setIconText("Автопересчёт")
+        self.a_auto.setToolTip("Пересчитывать при изменении параметров")
+        self.a_auto.toggled.connect(self.on_auto_recalc_toggled)
         self.a_pw = act("Окно процесса", self.goto_sweep, "F6")
         self.a_st = act("Статистическая оценка", lambda: self.tabs.setCurrentIndex(5), "F7")
         self.a_snap = act("Запомнить режим", self.snapshot, "Ctrl+M")
@@ -774,6 +896,7 @@ class Main(QMainWindow):
         tb.setToolButtonStyle(Qt.ToolButtonTextOnly)
         for a in (self.a_calc, self.a_auto, None, self.a_pw, self.a_st, self.a_snap, None, a_figs):
             tb.addSeparator() if a is None else tb.addAction(a)
+        tb.widgetForAction(self.a_calc).setObjectName("runButton")
 
         mb = self.menuBar()
         m = mb.addMenu("Файл")
@@ -787,6 +910,11 @@ class Main(QMainWindow):
         for d in self.findChildren(QDockWidget):
             m.addAction(d.toggleViewAction())
         m.addAction(a_clear)
+        m.addSeparator()
+        theme = QAction("Тёмная тема", self, checkable=True)
+        theme.setChecked(self.settings.value("dark_theme", False, type=bool))
+        theme.toggled.connect(self.change_theme)
+        m.addAction(theme)
         m = mb.addMenu("Справка")
         m.addAction(act("Руководство пользователя", self.open_guide, "F1"))
         m.addAction(act("Кратко о модели расчёта", self.about_model))
@@ -795,8 +923,19 @@ class Main(QMainWindow):
             + (f"C++ (OpenMP), потоков: {_lercore.threads()}" if _lercore else "Python / NumPy")
             + f"\nПапка программы: {BASE}")))
 
+    def change_theme(self, dark):
+        apply_theme(dark)
+        self.settings.setValue("dark_theme", dark)
+
     def changed(self):
+        self.pending_lbl.show()
         if self.a_auto.isChecked():
+            self.timer.start()
+
+    def on_auto_recalc_toggled(self, enabled):
+        if not enabled:
+            self.timer.stop()
+        elif not self.pending_lbl.isHidden():
             self.timer.start()
 
     def params(self):
@@ -809,6 +948,8 @@ class Main(QMainWindow):
         return "cpp" if self.engine.currentIndex() == 0 and _lercore else "numpy"
 
     def calc(self):
+        self.timer.stop()
+        self.pending_lbl.hide()
         self.rid += 1
         p, n, eng = self.params(), self.nreal.value(), self.engine_name()
         key = (tuple(asdict(p).values()), n, eng)
@@ -816,11 +957,34 @@ class Main(QMainWindow):
             self.cache.move_to_end(key)
             self.on_done(self.rid, self.cache[key], cached=True)
             return
+        self.run_progress.setFormat("%p%")
+        self.run_progress.setValue(0)
+        self.terminal_stage.setText("Задание принято")
+        engine = "C++ / OpenMP" if eng == "cpp" else "NumPy"
+        self.log.write(
+            f"Запрос № {self.rid} · входные параметры · ядро {engine}\n"
+            f"Оптика и маска: λ {p.wl:g} нм, NA {p.NA:g}, σ {p.sigma_s:g}; "
+            f"линия {p.CD:g} нм, период {p.pitch:g} нм\n"
+            f"Процесс: доза {p.dose:g} мДж/см², фокус {p.focus:+g} нм; "
+            f"PEB {p.T_peb:g} °C / {p.t_peb:g} с; проявление {p.t_dev:g} с\n"
+            f"Резист: PAG {p.c_pag:g} нм⁻³, тушитель {p.c_q:g} нм⁻³, длина диффузии {p.L_D:g} нм\n"
+            f"Расчёт: фрагмент {p.L/1000:g} мкм, сетка {p.dx:g} × {p.dy:g} нм, повторов {n}, seed {p.seed}"
+        )
         self.statusBar().showMessage("Идёт расчёт…")
         self.pool.start(Job(self.rid, p, n, eng, self.sig))
 
+    def on_job_stage(self, rid, percent, text):
+        if rid != self.rid:
+            return
+        self.run_progress.setValue(percent)
+        self.terminal_stage.setText(text)
+        self.log.write(f"{percent}%  {text}")
+
     def on_fail(self, rid, msg):
-        self.log.write(f"Ошибка расчёта: {msg}")
+        if rid != self.rid:
+            return
+        self.terminal_stage.setText("Расчёт завершился ошибкой")
+        self.log.write(f"Ошибка расчёта № {rid}: {msg}")
         self.statusBar().showMessage("Ошибка расчёта, подробности в журнале")
 
     def on_done(self, rid, r, cached=False):
@@ -846,17 +1010,24 @@ class Main(QMainWindow):
             warn.append(f"Низкий контраст изображения на краю (NILS = {r['NILS']:.2f}): результат ненадёжен.")
         if p.pitch != self.rows["pitch"].value():
             warn.append(f"Шаг увеличен до {p.pitch:.0f} нм: он должен быть больше ширины линии хотя бы на 40 нм.")
-        self.summary.setText(
-            (f"CD = <b>{m['CD']:.1f} нм</b> (ΔCD = {m['CD'] - p.CD:+.1f} нм)&nbsp;&nbsp;&nbsp;&nbsp; "
-             f"LER (3σ) = <b>{0.5 * (m['LER_L'] + m['LER_R']):.2f} нм</b>&nbsp;&nbsp;&nbsp;&nbsp; "
-             f"LWR (3σ) = <b>{m['LWR']:.2f} нм</b>&nbsp;&nbsp;&nbsp;&nbsp; ρ = <b>{m['rho']:+.2f}</b>&nbsp;&nbsp;&nbsp;&nbsp; "
-             f"NILS = <b>{r['NILS']:.2f}</b>")
-            .replace(".", ",").replace("-", "−"))
+        ler = 0.5 * (m["LER_L"] + m["LER_R"])
+        metrics = {
+            "cd": f"{m['CD']:.1f} нм",
+            "delta": f"{m['CD'] - p.CD:+.1f} нм",
+            "ler": f"{ler:.2f} нм",
+            "lwr": f"{m['LWR']:.2f} нм",
+            "rho": f"{m['rho']:+.2f}",
+            "nils": f"{r['NILS']:.2f}",
+        }
+        for key, value in metrics.items():
+            self.metric_values[key].setText(value.replace(".", ",").replace("-", "−"))
         self.warn.setText("  ".join(warn))
         self.warn.setVisible(bool(warn))
         self.engine_lbl.setText(f"Ядро: {r['engine']}")
-        ler = 0.5 * (m["LER_L"] + m["LER_R"])
         if cached:
+            self.terminal_stage.setText("Результат из кэша")
+            self.run_progress.setValue(100)
+            self.run_progress.setFormat("Кэш")
             self.statusBar().showMessage("Результат взят из кэша", 5000)
             self.log.write(f"Расчёт № {self.count}: режим уже считался, результат взят из кэша без пересчёта "
                            f"(доза {p.dose:.1f} мДж/см², фокус {p.focus:+.0f} нм, PEB {p.T_peb:.0f} °C / {p.t_peb:.0f} с, "
@@ -873,6 +1044,7 @@ class Main(QMainWindow):
                      f"показатель шероховатости {a:.2f}, уровень белого шума {fl:.2f} нм³")
         lines.append(f"Итог: ширина {m['CD']:.2f} нм (отклонение {m['CD'] - p.CD:+.2f}), шероховатость края "
                      f"{ler:.2f} нм, ширины {m['LWR']:.2f} нм (3σ); всего {r['t_total']:.2f} с")
+        self.on_job_stage(rid, 100, f"Результат получен · запрос № {rid}")
         self.log.write("\n".join(lines))
         self.log.history(r)
 
@@ -1019,8 +1191,6 @@ class Main(QMainWindow):
 
     def apply(self, prm, n=1):
         prm = asdict(Process.from_dict({**asdict(self.base), **prm}))
-        auto = self.a_auto.isChecked()
-        self.a_auto.setChecked(False)
         known = {f.name for f in fields(Process)}
         for k, v in prm.items():
             if k in self.rows and not self.rows[k].spin.minimum() <= v <= self.rows[k].spin.maximum():
@@ -1038,8 +1208,7 @@ class Main(QMainWindow):
         self.nreal.setValue(int(n))
         self.base = replace(self.base, **{k: v for k, v in prm.items() if k in known and k not in self.rows})
         self.show_resist()
-        self.a_auto.setChecked(auto)
-        self.calc()
+        self.changed()
 
     def reset(self):
         self.base = Process()
@@ -1125,7 +1294,7 @@ class Main(QMainWindow):
                 job.wait(3000)
         self.pool.waitForDone(10000)
         self.settings.setValue("geometry2", self.saveGeometry())
-        self.settings.setValue("state2", self.saveState())
+        self.settings.setValue("state4", self.saveState())
         super().closeEvent(e)
 
 
@@ -1135,7 +1304,6 @@ def main():
     app.setApplicationName(APP)
     QLocale.setDefault(QLocale(QLocale.Russian, QLocale.Russia))
     app.setStyle("Fusion")
-    app.setStyleSheet(QSS)
     app.setFont(QFont("Segoe UI", 9))
     w = Main()
     w.show()
