@@ -201,9 +201,12 @@ def test_numpy_engine_is_reproducible(rec, p):
     """Эталонное ядро NumPy воспроизводимо при том же начальном значении генератора.
 
     Метод: два расчёта с одинаковыми параметрами и генератором.
-    Критерий: контуры краёв совпадают побитово.
+    Критерий: контуры краёв совпадают побитово при включённом журнале этапов.
     Зачем: воспроизводимость — условие проверки и сравнения результатов.
     """
-    a, b = simulate(p, 2, "numpy"), simulate(p, 2, "numpy")
+    steps = []
+    a = simulate(p, 2, "numpy")
+    b = simulate(p, 2, "numpy", progress=lambda percent, text: steps.append(percent))
     same = np.array_equal(a["xL"], b["xL"]) and np.array_equal(a["xR"], b["xR"])
     assert rec("Контуры совпадают побитово", same, "да", "", same)
+    assert steps == list(range(10, 81, 10))
